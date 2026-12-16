@@ -1,0 +1,70 @@
+name: Build Kernel tarball
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: 'Specific kernel version to build (leave empty for all)'
+        required: false
+        type: choice
+        options:
+          - ''
+          - '6.12'
+          - '6.18'
+          - '7.3'
+          - '7.4'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: kernel ${{ matrix.version }}
+    runs-on: ubuntu-26.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.kernel_version != '' && format('["{0}"]', inputs.kernel_version) || '["6.12", "6.18", "7.3", "7.4"]') }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@main
+        with:
+          ref: refs/heads/linux-${{ matrix.version }}
+          fetch-depth: 1
+
+      - name: Extract kernel metadata
+        run: |
+          VERSION=$(make -s kernelversion)
+          TAR_VERSION=$(awk '/^VERSION =/{a=$3};/^PATCHLEVEL =/{b=$3};/^SUBLEVEL =/{c=$3};END{print a"."b"."c}' Makefile)
+          {
+            echo "VERSION=${VERSION}"
+            echo "TAR_VERSION=${TAR_VERSION}"
+            echo "LEVEL=${{ matrix.version }}"
+            echo "HASH=$(git rev-parse HEAD)"
+            echo "DATE=$(date +'%Y.%m.%d')"
+          } >> "$GITHUB_ENV"
+
+      - name: Pack kernel
+        run: |
+          git archive --format=tar --prefix="linux-${TAR_VERSION}/" HEAD | xz -T0 > "linux-${TAR_VERSION}.tar.xz"
+          sha256sum "linux-${TAR_VERSION}.tar.xz" > sha256sum
+
+      - name: Delete existing tag and release
+        run: gh release delete "v${{ env.LEVEL }}" --cleanup-tag -y || true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Release build artifacts
+        uses: ncipollo/release-action@main
+        with:
+          commit: ${{ env.HASH }}
+          name: Linux ${{ env.VERSION }} ${{ env.DATE }}
+          allowUpdates: true
+          prerelease: false
+          replacesArtifacts: true
+          tag: v${{ env.LEVEL }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          artifacts: |
+            *.xz
+            sha256sum
